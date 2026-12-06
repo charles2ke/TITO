@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="TITO (Together In Together Out) is a batch scheduling queue for groups that must stay whole. Try it in your browser.">
+  <title>TITO · Together In Together Out</title>
+  <link rel="icon" href="site/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site/style.css">
+  <script src="site/tito.js" defer></script>
+  <script src="site/app.js" defer></script>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <p class="brand"><img src="site/favicon.svg" alt="" width="36" height="36"> tito</p>
+      <h1>Together In Together Out</h1>
+      <p class="tagline">A batch scheduling queue for groups that must stay whole.</p>
+      <p class="lead">Members that enter the system as a group are never split up while they wait, and they only leave once <em>every</em> member of their group is ready to go.</p>
+      <p class="cta">
+        <a class="button primary" href="#playground">Try the playground</a>
+        <a class="button" href="https://github.com/charles2ke/TITO">View on GitHub</a>
+      </p>
+    </div>
+  </header>
+
+  <main>
+    <section id="playground" aria-labelledby="playground-title">
+      <div class="wrap">
+        <h2 id="playground-title">Playground</h2>
+        <p class="intro">This is the queue running in your browser, in a JavaScript port of the Python package. Click a member to mark them ready, then release groups. The transcript shows the Python call behind each click and what it returns.</p>
+        <noscript><p class="notice">The playground needs JavaScript. The rest of this page, and the <a href="https://github.com/charles2ke/TITO">code on GitHub</a>, work without it.</p></noscript>
+
+        <div id="playground-app" class="playground" hidden>
+          <fieldset class="policy">
+            <legend>Ordering policy</legend>
+            <label><input type="radio" name="policy" value="strict" checked> Strict order</label>
+            <label><input type="radio" name="policy" value="relaxed"> Relaxed order</label>
+            <p class="hint">Strict order only lets the oldest group depart. Relaxed order lets any fully ready group depart. A queue's policy is fixed when it is made, so switching starts a new queue with the same waiting groups.</p>
+          </fieldset>
+
+          <div class="columns">
+            <div class="column">
+              <form id="admit-form" class="panel admit" novalidate>
+                <h3>Admit a group</h3>
+                <div class="fields">
+                  <label>Group id
+                    <input id="group-id" name="group-id" maxlength="24" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+                  </label>
+                  <label>Members
+                    <input id="members" name="members" maxlength="200" placeholder="dee, eve" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="members-hint">
+                  </label>
+                  <button type="submit" class="button primary">Admit</button>
+                </div>
+                <p id="members-hint" class="hint">Separate members with commas or spaces. Names use letters, digits, “.”, “_” or “-”.</p>
+                <p id="admit-error" class="form-error" role="alert"></p>
+              </form>
+
+              <div class="queue-head">
+                <h3 id="queue-title" tabindex="-1">Waiting groups <span class="muted">oldest first</span></h3>
+                <code id="queue-repr" class="repr" title="repr(queue)"></code>
+              </div>
+              <ol id="queue-lane" class="lane" aria-labelledby="queue-title"></ol>
+              <p id="queue-empty" class="empty" hidden>The queue is empty. Admit a group above.</p>
+
+              <div class="actions" role="group" aria-label="Queue actions">
+                <button type="button" id="release" class="button primary">Release</button>
+                <button type="button" id="release-all" class="button">Release all</button>
+                <button type="button" id="peek" class="button">Peek</button>
+                <button type="button" id="clear" class="button">Clear</button>
+                <button type="button" id="start-over" class="button subtle">Start over</button>
+              </div>
+              <p id="status" class="status" role="status"></p>
+            </div>
+
+            <div class="column">
+              <div class="panel">
+                <h3>Departed</h3>
+                <ol id="departed" class="departed"></ol>
+                <p id="departed-empty" class="empty">No group has left yet.</p>
+              </div>
+              <div class="panel">
+                <h3 id="transcript-title">Python transcript</h3>
+                <pre class="transcript" tabindex="0" aria-labelledby="transcript-title"><code id="transcript"></code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="how-it-works" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">How it works</h2>
+        <ol class="steps">
+          <li class="panel">
+            <h3>1. Admit</h3>
+            <p>A group's members enter the queue together. A member can only wait in one group at a time.</p>
+            <pre><code>queue.admit("party-1", ["ann", "bob"])</code></pre>
+          </li>
+          <li class="panel">
+            <h3>2. Mark ready</h3>
+            <p>Members become ready one at a time, or all at once with <code>mark_group_ready</code>. A member can be marked waiting again, and the group keeps its place.</p>
+            <pre><code>queue.mark_ready("ann")</code></pre>
+          </li>
+          <li class="panel">
+            <h3>3. Release</h3>
+            <p>A group is released whole, and only once every one of its members is ready. <code>cancel</code> withdraws a group whole, ready or not.</p>
+            <pre><code>queue.release()</code></pre>
+          </li>
+        </ol>
+
+        <h3>Ordering policies</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col">Policy</th><th scope="col">Behaviour</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>TitoQueue(strict_order=True)</code> <em>(default)</em></td><td>Head-of-line FIFO. Only the oldest waiting group may depart, so groups always exit in arrival order.</td></tr>
+              <tr><td><code>TitoQueue(strict_order=False)</code></td><td>Any fully ready group may depart, so a group that is still waiting does not block younger ready groups.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="quick-start" aria-labelledby="start-title">
+      <div class="wrap">
+        <h2 id="start-title">Quick start</h2>
+        <p>TITO needs Python 3.9 or newer and has no third-party dependencies. It is not published on PyPI, so install it straight from GitHub:</p>
+        <pre><code>pip install git+https://github.com/charles2ke/tito.git</code></pre>
+        <pre><code>from tito import TitoQueue
+
+queue = TitoQueue()               # strict_order=True by default
+queue.admit("party-1", ["ann", "bob"])
+queue.admit("party-2", ["cy"])
+
+queue.mark_ready("ann")
+queue.release()                   # None - "bob" is not ready yet
+
+queue.mark_ready("bob")
+queue.release()                   # Group(group_id='party-1', ...)</code></pre>
+        <p>Every misuse raises <code>TitoError</code>, with a message that names the member, group or fix involved. The <a href="https://github.com/charles2ke/TITO#readme">README</a> covers the full API, blocking release and thread safety.</p>
+      </div>
+    </section>
+
+    <section id="use-cases" aria-labelledby="uses-title">
+      <div class="wrap">
+        <h2 id="uses-title">Where it fits</h2>
+        <ul class="uses">
+          <li class="panel"><h3>Restaurant waitlist</h3><p>Strict order: a party is seated only once every guest has arrived, and is never overtaken by a party that arrived later.</p></li>
+          <li class="panel"><h3>Matchmaking lobbies</h3><p>Relaxed order: a complete squad starts its match without waiting for an older, half-full lobby.</p></li>
+          <li class="panel"><h3>Batch publishing</h3><p>All-or-nothing: dataset shards publish together, and a failed batch is withdrawn whole with <code>cancel</code>.</p></li>
+          <li class="panel"><h3>Parallel fan-out</h3><p>Workers mark their own part of a request ready, and the handler sleeps in <code>release(block=True)</code> until all parts have landed.</p></li>
+          <li class="panel"><h3>Guarded admission</h3><p>Double-booking a member is refused rather than silently corrupting the group that already holds it.</p></li>
+        </ul>
+        <p><a href="https://github.com/charles2ke/TITO/blob/main/examples/practical_usage.py"><code>examples/practical_usage.py</code></a> runs all five with the real package.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <nav aria-label="Project links">
+        <ul>
+          <li><a href="https://github.com/charles2ke/TITO">GitHub</a></li>
+          <li><a href="https://github.com/charles2ke/TITO#readme">README</a></li>
+          <li><a href="https://github.com/charles2ke/TITO/blob/main/examples/README.md">Examples in 13 languages</a></li>
+          <li><a href="https://github.com/charles2ke/TITO/blob/main/docs/technical-disclosure.md">Technical disclosure</a></li>
+          <li><a href="https://github.com/charles2ke/TITO/blob/main/docs/prior-art.md">Prior art</a></li>
+        </ul>
+      </nav>
+      <p>TITO is licensed under the <a href="https://github.com/charles2ke/TITO/blob/main/LICENSE">AGPL-3.0</a>. The playground runs entirely in your browser, and nothing you type leaves this page.</p>
+    </div>
+  </footer>
+</body>
+</html>
