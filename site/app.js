@@ -104,14 +104,15 @@
 
   /** The first party-N id that is not waiting and has not left. */
   function nextGroupId() {
-    let highest = 0;
-    for (const group of queue.groups.concat(departures.map((departure) => departure.group))) {
-      const match = /^party-(\d{1,6})$/.exec(group.groupId);
-      if (match) {
-        highest = Math.max(highest, Number(match[1]));
-      }
+    const used = new Set(
+      queue.groups.concat(departures.map((departure) => departure.group))
+        .map((group) => group.groupId)
+    );
+    let next = 1;
+    while (used.has(`party-${next}`)) {
+      next += 1;
     }
-    return `party-${highest + 1}`;
+    return `party-${next}`;
   }
 
   function button(text, className, data) {
