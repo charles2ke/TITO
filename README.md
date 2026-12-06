@@ -10,6 +10,8 @@
 [![Thread safe](https://img.shields.io/badge/thread--safe-yes-brightgreen.svg)](#-thread-safety)
 [![Examples](https://img.shields.io/badge/examples-13%20languages-orange.svg)](examples/README.md)
 
+**[▶ Try it in your browser](https://charles2ke.github.io/TITO/)**
+
 </div>
 
 ---
@@ -36,6 +38,7 @@ admit       ┌───────────────┐   ┌───�
 - [Immutability](#-immutability)
 - [Thread safety](#-thread-safety)
 - [Examples in 13 languages](#-examples-in-13-languages)
+- [Demo website](#-demo-website)
 - [Requirements & tests](#-requirements--tests)
 - [Further reading](#-further-reading)
 
@@ -240,6 +243,22 @@ PHP, Python, Ruby, Rust, Swift and TypeScript. Each one implements the whole
 API above, apart from thread safety and blocking release, and prints the same
 output.
 
+## 🌐 Demo website
+
+[charles2ke.github.io/TITO](https://charles2ke.github.io/TITO/) is a playground
+for the queue: admit groups, mark members ready and release them under either
+ordering policy, while a transcript shows the Python call behind each click and
+what it returns. The site is [`index.html`](index.html) and the files in
+[`site/`](site/): plain HTML, CSS and JavaScript with no build step, which
+GitHub Pages serves from `main` as they are. To preview it locally:
+
+```bash
+python -m http.server   # then open http://localhost:8000/
+```
+
+The queue behind it, [`site/tito.js`](site/tito.js), is a JavaScript port that
+raises the package's error messages and prints its `repr()` output.
+
 ## ✅ Requirements & tests
 
 Python 3.9 or newer. No third-party dependencies.
@@ -248,6 +267,10 @@ Python 3.9 or newer. No third-party dependencies.
 python -m unittest discover -s tests   # the library's own test suite
 python examples/practical_usage.py     # five realistic scenarios, end to end
 ```
+
+`tests/test_site.py` also checks the demo website. Its two tests that run
+`site/tito.js` against the package, call for call, are skipped when Node.js is
+not installed.
 
 ## 📖 Further reading
 
