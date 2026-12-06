@@ -636,6 +636,20 @@ tbody tr:last-child td {
   .hero {
     padding: 36px 0 32px;
   }
+
+  thead {
+    display: none;
+  }
+
+  tr,
+  td {
+    display: block;
+  }
+
+  td:first-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
