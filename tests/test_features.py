@@ -3,6 +3,7 @@ import asyncio
 import json
 import threading
 import unittest
+from decimal import Decimal
 from unittest.mock import patch
 
 import test_tito
@@ -299,6 +300,27 @@ class SharedBehaviour:
                         "sequence": 1}]}):
             with self.assertRaises(TitoError):
                 type(queue).restore(bad)
+
+    async def test_unusable_durations_are_refused_before_anything_is_queued(self):
+        queue = self.make()
+        for ttl in (float("nan"), float("inf"), 10**400, "5", -1, 0):
+            with self.assertRaises(TitoError):
+                await self.call(queue.admit, "g", ["a"], ttl=ttl)
+            with self.assertRaises(TitoError):
+                self.make(aging_interval=ttl)
+        self.assertEqual((len(queue), queue.metrics()["admitted"]), (0, 0))
+        await self.call(queue.admit, "g", ["a"], ttl=Decimal("5"))
+        self.assertEqual(queue.metrics()["admitted"], 1)
+
+    async def test_restore_refuses_bad_durations(self):
+        queue = self.make()
+        await self.call(queue.admit, "g", ["a"], ttl=60)
+        good = queue.snapshot()
+        for key in ("ttl", "waited"):
+            for value in (float("nan"), float("inf"), -1, 10**400):
+                bad = {**good, "groups": [{**good["groups"][0], key: value}]}
+                with self.assertRaises(TitoError):
+                    type(queue).restore(bad)
 
 
 class ThreadedQueueFeatureTests(SharedBehaviour, unittest.IsolatedAsyncioTestCase):

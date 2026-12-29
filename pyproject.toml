@@ -3,8 +3,9 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tito"
-version = "0.1.0"
+# "tito" on PyPI is an unrelated project; the import name is still "tito".
+name = "tito-queue"
+version = "0.2.0"
 description = "Together In Together Out (TITO) group scheduling queue"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -17,6 +18,10 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Repository = "https://github.com/charles2ke/TITO"
+Changelog = "https://github.com/charles2ke/TITO/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["tito"]

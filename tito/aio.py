@@ -15,7 +15,7 @@ from typing import (
     Any, Callable, Dict, Generic, Iterable, List, Optional, Set, Tuple, TypeVar,
 )
 
-from .tito import Group, GroupIdT, MemberT, TitoQueue, _check_wait
+from .tito import Group, GroupIdT, MemberT, TitoQueue, _check_positive_seconds, _check_wait
 
 __all__ = ["AsyncTitoQueue"]
 
@@ -83,7 +83,8 @@ class AsyncTitoQueue(Generic[MemberT, GroupIdT]):
     ) -> Group[MemberT, GroupIdT]:
         """Admit a group, awaiting room in a full queue if ``block=True``."""
         queue = self._queue
-        group = queue._new_group(group_id, members, priority, ttl, quorum)
+        ttl = _check_positive_seconds("ttl", ttl)
+        group = queue._new_group(group_id, members, priority, quorum)
         _check_wait(block, timeout)
         with queue._lock:
             if queue._try_admit(group, ttl, None):

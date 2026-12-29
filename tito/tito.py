@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import heapq
 import logging
+import math
 import threading
 import time
 import weakref
@@ -87,15 +88,29 @@ def _check_positive_int(name: str, value: object) -> None:
         raise TitoError(f"{name} must be None or a positive integer, not {value!r}")
 
 
-def _check_positive_seconds(name: str, value: Any) -> None:
+def _as_float(value: Any) -> float:
+    """``value`` as a finite float, or NaN if it is not one."""
     try:
-        valid = value is None or value > 0
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return math.nan
+    return number if math.isfinite(number) else math.nan
+
+
+def _check_positive_seconds(name: str, value: Any) -> Optional[float]:
+    """Return ``value`` as a float, so later clock arithmetic cannot fail."""
+    if value is None:
+        return None
+    # Strings convert to float too, so the comparison has to reject them.
+    try:
+        valid = value > 0 and _as_float(value) > 0
     except TypeError:
         valid = False
     if not valid:
         raise TitoError(
             f"{name} must be None or a positive number of seconds, not {value!r}"
         )
+    return float(value)
 
 
 class Group(Generic[MemberT, GroupIdT]):
@@ -398,7 +413,7 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
     ) -> None:
         _check_positive_int("maxsize", maxsize)
         _check_positive_int("max_members", max_members)
-        _check_positive_seconds("aging_interval", aging_interval)
+        aging_interval = _check_positive_seconds("aging_interval", aging_interval)
         self._strict_order = bool(strict_order)
         # Reentrant: ``release`` calls ``peek``, and a group notifying the
         # queue that it became ready already holds this same lock.
@@ -476,7 +491,8 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         group, or with ``block=True`` sleeps until there is room, giving up
         after ``timeout`` seconds.
         """
-        group = self._new_group(group_id, members, priority, ttl, quorum)
+        ttl = _check_positive_seconds("ttl", ttl)
+        group = self._new_group(group_id, members, priority, quorum)
         _check_wait(block, timeout)
         with self._lock:
             if self._try_admit(group, ttl, None):
@@ -747,8 +763,16 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
                 for item in sorted(state["groups"], key=lambda g: g["sequence"]):
                     group: Group[MemberT, GroupIdT] = queue._new_group(
                         item["group_id"], item["members"], item["priority"],
-                        None, item["quorum"],
+                        item["quorum"],
                     )
+                    # Zero is valid: an overdue but ready group snapshots it.
+                    ttl = None if item["ttl"] is None else _as_float(item["ttl"])
+                    waited = _as_float(item["waited"])
+                    if not (ttl is None or ttl >= 0) or not waited >= 0:
+                        raise TitoError(
+                            "snapshot ttl and waited must be finite, "
+                            "non-negative numbers of seconds"
+                        )
                     for member in item["ready_members"]:
                         group._mark_ready(member)
                     if item["sequence"] < queue._sequence:
@@ -757,7 +781,7 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
                     if not queue._fits(len(group)):
                         raise queue._full_error(group.group_id)
                     queue._sequence = item["sequence"]
-                    queue._insert(group, item["ttl"], item["waited"])
+                    queue._insert(group, ttl, waited)
                 queue._sequence = max(queue._sequence, state["next_sequence"])
         except (KeyError, TypeError) as error:
             raise TitoError(f"invalid snapshot: {error!r}") from None
@@ -768,14 +792,12 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         group_id: GroupIdT,
         members: Iterable[MemberT],
         priority: int,
-        ttl: Optional[float],
         quorum: Optional[int],
     ) -> Group[MemberT, GroupIdT]:
         """Validate an admission request without holding the lock."""
         # Built outside the lock: validating members can run arbitrary user
         # code (hashing, iterating the ``members`` argument).
         group = Group(group_id, members, 0, quorum, priority)
-        _check_positive_seconds("ttl", ttl)
         try:
             hash(group_id)
         except TypeError:
