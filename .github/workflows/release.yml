@@ -18,10 +18,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Check the tag matches the package version
+      - name: Check the tag matches the distribution and import versions
         env:
           TAG: ${{ github.event.release.tag_name }}
-        run: test "$TAG" = "v$(python -c 'import tito; print(tito.__version__)')"
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          import tito
+
+          tag = os.environ["TAG"]
+          with open("pyproject.toml", "rb") as project:
+              distribution_version = tomllib.load(project)["project"]["version"]
+          import_version = tito.__version__
+          if tag != f"v{distribution_version}" or tag != f"v{import_version}":
+              raise SystemExit(
+                  f"release tag {tag!r} must match distribution version "
+                  f"{distribution_version!r} and tito.__version__ {import_version!r}"
+              )
+          PY
       - name: Run tests
         run: python -m unittest discover -s tests
       - name: Build

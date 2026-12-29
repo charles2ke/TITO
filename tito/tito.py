@@ -136,6 +136,7 @@ class Group(Generic[MemberT, GroupIdT]):
         "_admitted_at",
         "_deadline",
         "_expired",
+        "__weakref__",
     )
 
     def __init__(
@@ -398,6 +399,7 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         "_counts",
         "_ready_total",
         "_blocking_since",
+        "_blocking_head",
         "__weakref__",
     )
 
@@ -441,15 +443,21 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         # non-default priority makes it differ from arrival order.
         self._aging_interval = aging_interval
         self._ranked = False
-        self._line: List[Tuple[Tuple[float, int], Group[MemberT, GroupIdT]]] = []
-        self._deadlines: List[Tuple[float, int, Group[MemberT, GroupIdT]]] = []
+        self._line: List[
+            Tuple[Tuple[float, int], weakref.ReferenceType[Group[MemberT, GroupIdT]]]
+        ] = []
+        self._deadlines: List[
+            Tuple[float, int, weakref.ReferenceType[Group[MemberT, GroupIdT]]]
+        ] = []
         self._expired_groups: List[Group[MemberT, GroupIdT]] = []
         self._on_expire = on_expire
         self._on_event = on_event
         self._closed = False
         self._draining = False
         # Called on every change a waiter may care about; used by asyncio.
-        self._listener: Optional[Callable[[], None]] = None
+        self._listener: Optional[
+            Callable[[bool, Optional["Group[MemberT, GroupIdT]"]], None]
+        ] = None
         self._counts: Dict[str, float] = {
             "admitted": 0, "released": 0, "cancelled": 0, "expired": 0,
             "rejected": 0, "wait_seconds_total": 0.0, "wait_seconds_max": 0.0,
@@ -457,6 +465,7 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         }
         self._ready_total = 0
         self._blocking_since: Optional[float] = None
+        self._blocking_head: Optional[Group[MemberT, GroupIdT]] = None
         # Groups hold this callback, so it must not hold a strong reference
         # back to the queue: that cycle would keep released queues (and every
         # group still in them) alive until the cyclic collector runs.
@@ -914,23 +923,29 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         group._lock = self._lock
         if self._strict_order and group.priority and not self._ranked:
             self._ranked = True
-            self._line = [(g._rank, g) for g in self._groups.values()]
+            self._line = [(g._rank, weakref.ref(g)) for g in self._groups.values()]
             heapq.heapify(self._line)
         self._groups[group.group_id] = group
         if self._ranked:
-            heapq.heappush(self._line, (group._rank, group))
+            heapq.heappush(self._line, (group._rank, weakref.ref(group)))
         for member in group.members:
             self._member_index[member] = group.group_id
         group._on_change = self._on_change_callback
         if group.is_ready:  # Only a restored group can arrive ready.
             self._index_ready(group, True)
+        earliest = False
         if ttl is not None:
             group._deadline = now + ttl
-            heapq.heappush(self._deadlines, (group._deadline, group.sequence, group))
-            # Sleepers must wake in time for this deadline.
-            self._departure.notify_all()
-            self._space.notify_all()
-            self._notify_listener()
+            earliest = not self._deadlines or group._deadline < self._deadlines[0][0]
+            heapq.heappush(
+                self._deadlines,
+                (group._deadline, group.sequence, weakref.ref(group)),
+            )
+            if earliest:
+                # Sleepers must wake in time for this deadline.
+                self._departure.notify_all()
+                self._space.notify_all()
+        self._notify_listener(deadline_changed=earliest, admitted_group=group)
         self._track_blocking()
         self._counts["admitted"] += 1
         self._emit("admitted", group)
@@ -958,8 +973,8 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
             return next(iter(self._groups.values()), None)
         line = self._line
         while line:
-            group = line[0][1]
-            if self._groups.get(group.group_id) is group:
+            group = line[0][1]()
+            if group is not None and self._groups.get(group.group_id) is group:
                 return group
             heapq.heappop(line)
         return None
@@ -1000,8 +1015,12 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         now = time.monotonic()
         expired = False
         while self._deadlines and self._deadlines[0][0] <= now:
-            group = heapq.heappop(self._deadlines)[2]
-            if self._groups.get(group.group_id) is not group or group.is_ready:
+            group = heapq.heappop(self._deadlines)[2]()
+            if (
+                group is None
+                or self._groups.get(group.group_id) is not group
+                or group.is_ready
+            ):
                 continue
             expired = True
             group._expired = True
@@ -1060,9 +1079,13 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         if self._blocked and self._next() is not None:
             self._departure.notify()
 
-    def _notify_listener(self) -> None:
+    def _notify_listener(
+        self,
+        deadline_changed: bool = False,
+        admitted_group: Optional["Group[MemberT, GroupIdT]"] = None,
+    ) -> None:
         if self._listener is not None:
-            self._listener()
+            self._listener(deadline_changed, admitted_group)
 
     def _departed(self) -> None:
         """Tell waiters that groups have left the queue."""
@@ -1087,14 +1110,16 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         if not self._strict_order:
             return
         head = self._head() if self._ready_total else None
-        if head is not None and not head.is_ready:
-            if self._blocking_since is None:
-                self._blocking_since = time.monotonic()
-        elif self._blocking_since is not None:
+        blocking_head = head if head is not None and not head.is_ready else None
+        if blocking_head is self._blocking_head:
+            return
+        now = time.monotonic()
+        if self._blocking_since is not None:
             self._counts["head_blocked_seconds_total"] += (
-                time.monotonic() - self._blocking_since
+                now - self._blocking_since
             )
-            self._blocking_since = None
+        self._blocking_head = blocking_head
+        self._blocking_since = now if blocking_head is not None else None
 
     def _index_ready(self, group: Group[MemberT, GroupIdT], ready: bool) -> None:
         """Keep the ready count and ready index in step with ``group``."""
@@ -1117,12 +1142,19 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
             return
         self._index_ready(group, ready)
         self._track_blocking()
+        overdue = not ready and group._deadline is not None and (
+            group._deadline <= time.monotonic()
+        )
+        if overdue:
+            # Its deadline passed while it was ready; it is overdue again.
+            heapq.heappush(
+                self._deadlines,
+                (group._deadline, group.sequence, weakref.ref(group)),
+            )
         self._emit("ready" if ready else "waiting", group)
         if ready:
             self._wake_next()
-        elif group._deadline is not None and group._deadline <= time.monotonic():
-            # Its deadline passed while it was ready; it is overdue again.
-            heapq.heappush(self._deadlines, (group._deadline, group.sequence, group))
+        elif overdue:
             self._purge()
 
     def _remove(self, group: Group[MemberT, GroupIdT]) -> None:
@@ -1137,12 +1169,15 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
             self._compact_ready_heap()
         limit = 2 * len(self._groups) + 8
         if len(self._line) > limit:
-            self._line = [(g._rank, g) for g in self._groups.values()]
+            self._line = [(g._rank, weakref.ref(g)) for g in self._groups.values()]
             heapq.heapify(self._line)
         if len(self._deadlines) > limit:
             self._deadlines = [
                 entry for entry in self._deadlines
-                if self._groups.get(entry[2].group_id) is entry[2]
+                if (
+                    (group := entry[2]()) is not None
+                    and self._groups.get(group.group_id) is group
+                )
             ]
             heapq.heapify(self._deadlines)
         self._track_blocking()
