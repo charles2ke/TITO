@@ -751,6 +751,17 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         try:
             if state["version"] != _SNAPSHOT_VERSION:
                 raise TitoError(f"unsupported snapshot version {state['version']!r}")
+            sequences = [state["next_sequence"]]
+            sequences.extend(item["sequence"] for item in state["groups"])
+            if any(
+                not isinstance(sequence, int)
+                or isinstance(sequence, bool)
+                or sequence < 0
+                for sequence in sequences
+            ):
+                raise TitoError(
+                    "snapshot sequence counters must be non-negative integers"
+                )
             queue: TitoQueue[MemberT, GroupIdT] = cls(
                 state["strict_order"],
                 maxsize=state["maxsize"],
@@ -760,6 +771,7 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
                 on_event=on_event,
             )
             with queue._lock:
+                restored_at = time.monotonic()
                 for item in sorted(state["groups"], key=lambda g: g["sequence"]):
                     group: Group[MemberT, GroupIdT] = queue._new_group(
                         item["group_id"], item["members"], item["priority"],
@@ -781,7 +793,7 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
                     if not queue._fits(len(group)):
                         raise queue._full_error(group.group_id)
                     queue._sequence = item["sequence"]
-                    queue._insert(group, ttl, waited)
+                    queue._insert(group, ttl, waited, now=restored_at)
                 queue._sequence = max(queue._sequence, state["next_sequence"])
         except (KeyError, TypeError) as error:
             raise TitoError(f"invalid snapshot: {error!r}") from None
@@ -868,21 +880,33 @@ class TitoQueue(Generic[MemberT, GroupIdT]):
         group: Group[MemberT, GroupIdT],
         ttl: Optional[float],
         waited: float = 0.0,
+        *,
+        now: Optional[float] = None,
     ) -> None:
         """Queue a validated group. The caller holds the lock."""
-        now = time.monotonic()
-        group._sequence = self._sequence
-        self._sequence += 1
-        group._admitted_at = now - waited
+        if now is None:
+            now = time.monotonic()
+        admitted_at = now - waited
+        rank: float
         if self._aging_interval is None:
-            group._rank = (-group.priority, group.sequence)
+            rank = -group.priority
         else:
             # Each priority level is a head start of one interval, so ranks
             # never need recomputing as groups age.
-            group._rank = (
-                group._admitted_at - group.priority * self._aging_interval,
-                group.sequence,
-            )
+            try:
+                rank = admitted_at - group.priority * self._aging_interval
+            except OverflowError:
+                raise TitoError(
+                    "priority and aging_interval must produce a finite rank"
+                ) from None
+            if not math.isfinite(rank):
+                raise TitoError(
+                    "priority and aging_interval must produce a finite rank"
+                )
+        group._sequence = self._sequence
+        self._sequence += 1
+        group._admitted_at = admitted_at
+        group._rank = (rank, group.sequence)
         # The group shares the queue lock from now on, so marking a member
         # ready and the queue bookkeeping it triggers are one atomic step.
         # The group is still unpublished here, so no other thread can hold

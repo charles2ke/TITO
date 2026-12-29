@@ -153,14 +153,17 @@ class SharedBehaviour:
             queue.mark_ready("a")
 
     async def test_ready_group_expires_only_once_it_stops_being_ready(self):
-        queue = self.make()
-        group = await self.call(queue.admit, "g", ["a"], ttl=0.02)
-        queue.mark_ready("a")
-        await asyncio.sleep(0.03)
-        self.assertEqual(len(queue), 1)
-        queue.mark_waiting("a")
-        self.assertEqual(len(queue), 0)
-        self.assertTrue(group.expired)
+        with patch("tito.tito.time") as clock:
+            clock.monotonic.return_value = 100.0
+            queue = self.make()
+            group = await self.call(queue.admit, "g", ["a"], ttl=0.02)
+            queue.mark_ready("a")
+            clock.monotonic.return_value = 101.0
+            self.assertEqual(len(queue), 1)
+            self.assertFalse(group.expired)
+            queue.mark_waiting("a")
+            self.assertTrue(group.expired)
+            self.assertEqual(len(queue), 0)
 
     async def test_close_wakes_consumers_and_producers(self):
         queue = self.make(maxsize=1)

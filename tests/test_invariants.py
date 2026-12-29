@@ -17,15 +17,11 @@ class RandomisedInvariantTests(unittest.TestCase):
                 self._run(random.Random(seed))
 
     def _run(self, rng):
-        departed = {}
-
-        def depart(how, group):
-            self.assertNotIn(group.group_id, departed, "a group departed twice")
-            departed[group.group_id] = how
+        departed = []
 
         def on_event(event, group):
             if event in ("released", "cancelled", "expired"):
-                depart(event, group)
+                departed.append(group.group_id)
 
         strict = rng.random() < 0.5
         maxsize = rng.choice([None, 4])
@@ -64,6 +60,7 @@ class RandomisedInvariantTests(unittest.TestCase):
                 for member in group.members:
                     self.assertIs(queue.group_of(member), group, "a group was split")
             self.assertEqual(queue.metrics()["ready"], sum(g.is_ready for g in waiting))
+        self.assertEqual(len(departed), len(set(departed)), "a group departed twice")
         self.assertEqual(
             sorted(admitted), sorted([*departed, *(g.group_id for g in queue.groups)]))
 

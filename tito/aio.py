@@ -36,10 +36,16 @@ def _make_listener(queue: "AsyncTitoQueue[Any, Any]") -> Callable[[], None]:
         if owner is None:
             return
         for waiter in list(owner._waiters):
+            if waiter in owner._pending_waiters:
+                continue
             loop = waiter.get_loop()
             # A group handle may be marked from another thread.
             if not loop.is_closed():
-                loop.call_soon_threadsafe(_resolve, waiter)
+                owner._pending_waiters.add(waiter)
+                try:
+                    loop.call_soon_threadsafe(_resolve, waiter)
+                except RuntimeError:
+                    owner._pending_waiters.discard(waiter)
 
     return listener
 
@@ -51,23 +57,48 @@ class AsyncTitoQueue(Generic[MemberT, GroupIdT]):
     :meth:`release` and :meth:`release_all` is an ordinary synchronous call.
     """
 
-    __slots__ = ("_queue", "_waiters", "__weakref__")
+    __slots__ = ("_queue", "_waiters", "_pending_waiters", "__weakref__")
 
-    def __init__(self, strict_order: bool = True, **options: Any) -> None:
-        self._wrap(TitoQueue(strict_order, **options))
+    def __init__(
+        self,
+        strict_order: bool = True,
+        *,
+        maxsize: Optional[int] = None,
+        max_members: Optional[int] = None,
+        aging_interval: Optional[float] = None,
+        on_expire: Optional[Callable[[Group[MemberT, GroupIdT]], None]] = None,
+        on_event: Optional[Callable[[str, Group[MemberT, GroupIdT]], None]] = None,
+    ) -> None:
+        self._wrap(TitoQueue(
+            strict_order,
+            maxsize=maxsize,
+            max_members=max_members,
+            aging_interval=aging_interval,
+            on_expire=on_expire,
+            on_event=on_event,
+        ))
 
     def _wrap(self, queue: TitoQueue[MemberT, GroupIdT]) -> None:
         self._queue = queue
         self._waiters: Set["asyncio.Future[None]"] = set()
+        self._pending_waiters: Set["asyncio.Future[None]"] = set()
         queue._listener = _make_listener(self)
 
     @classmethod
     def restore(
-        cls, state: Dict[str, Any], **hooks: Any
+        cls,
+        state: Dict[str, Any],
+        *,
+        on_expire: Optional[Callable[[Group[MemberT, GroupIdT]], None]] = None,
+        on_event: Optional[Callable[[str, Group[MemberT, GroupIdT]], None]] = None,
     ) -> "AsyncTitoQueue[MemberT, GroupIdT]":
         """Rebuild a queue from :meth:`snapshot` output."""
         restored: AsyncTitoQueue[MemberT, GroupIdT] = cls.__new__(cls)
-        restored._wrap(TitoQueue.restore(state, **hooks))
+        restored._wrap(TitoQueue.restore(
+            state,
+            on_expire=on_expire,
+            on_event=on_event,
+        ))
         return restored
 
     async def admit(
@@ -164,6 +195,7 @@ class AsyncTitoQueue(Generic[MemberT, GroupIdT]):
             finally:
                 with queue._lock:
                     self._waiters.discard(waiter)
+                    self._pending_waiters.discard(waiter)
 
     def mark_ready(self, member: MemberT) -> bool:
         return self._queue.mark_ready(member)
