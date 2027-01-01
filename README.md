@@ -42,6 +42,8 @@ admit       ┌───────────────┐   ┌───�
 - [Examples in 13 languages](#-examples-in-13-languages)
 - [Demo website](#-demo-website)
 - [Requirements & tests](#-requirements--tests)
+- [Production readiness](#production-readiness)
+- [Releases](#releases)
 - [Further reading](#-further-reading)
 
 ## 📦 Install
@@ -273,6 +275,36 @@ python examples/practical_usage.py     # five realistic scenarios, end to end
 `tests/test_site.py` also checks the demo website. Its two tests that run
 `site/tito.js` against the package, call for call, are skipped when Node.js is
 not installed.
+
+See [CONTRIBUTING](CONTRIBUTING) for contribution checks and
+[SECURITY.md](SECURITY.md) for private vulnerability reporting.
+
+## Production readiness
+
+TITO is a beta library and static demo, not a deployed service. The following
+is a readiness assessment, not a certification:
+
+| Checklist | Status |
+| --------- | ------ |
+| Dependencies | No third-party runtime dependencies. The setuptools build dependency is version-ranged, not locked; builds are not yet reproducible. Dependabot is configured for pip and GitHub Actions. |
+| Vulnerabilities | Action versions are pinned; repository alert access and a complete dependency audit must be verified by a maintainer. Zero high/critical findings is not established. |
+| CI | PR CI builds a wheel and runs tests on Python 3.9–3.14 with Node.js available. A dedicated linter and verified green PR checks are still needed. |
+| Tests | Core and demo parity tests exist; coverage has not been measured. The parity tests skip locally without Node.js. |
+| Secrets | No application secrets are required. Repository history and secret-scanning settings have not been verified. Applications should use their own secret store. |
+| Security | Inputs are checked for queue invariants, not for untrusted resource exhaustion. Authentication and authorization are the embedding application's responsibility. Verify dependency and code scanning in repository settings. |
+| Observability | N/A for a library and static site: the embedding application supplies logging, metrics, health checks and error tracking. |
+| Configuration | N/A: the library has no environment variables or deployed environments. The demo is published as static files via GitHub Pages. |
+| Documentation | Setup, API, architecture and demo deployment are described here; contribution and security policies are linked above. |
+| Releases | Version is recorded in `pyproject.toml` and `tito/__init__.py`; a reproducible, automated release process is not yet in place. |
+| Reliability | Blocking operations support timeouts. Retries and graceful shutdown belong to the embedding application; load testing has not been performed. |
+
+## Releases
+
+Version history: **0.1.0** — initial packaged queue and browser demo.
+For a release, update both version declarations and this history, run the
+tests, build a wheel with the command in [CONTRIBUTING](CONTRIBUTING), and
+review the artifact before publishing. Release automation and reproducible
+builds remain open work.
 
 ## 📖 Further reading
 
