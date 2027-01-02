@@ -60,7 +60,7 @@ honest.
 ## API tour, in thirteen languages
 
 Self-contained implementations of the TITO discipline in popular languages.
-Each example implements the whole `TitoQueue` and `Group` API and runs the same
+Each example implements the core `TitoQueue` and `Group` API and runs the same
 four-part demo: strict (head-of-line FIFO) ordering, relaxed ordering,
 withdrawing groups with `cancel`/`clear`, and the errors that guard the TITO
 invariants.
@@ -136,6 +136,28 @@ The examples depend only on their language's standard library, so none of them
 needs the Python package installed - `examples/tito_example.py` is the one that
 mirrors the real [`TitoQueue`](../tito/tito.py) API most closely.
 
+## Why the ports are single-threaded
+
+They are teaching ports that must print identical, deterministic output. **None
+of them synchronises internally**, and none offers blocking
+release. To do that yourself, guard every queue and group operation with one
+shared lock, and wake consumers whenever a group may have become releasable:
+
+| Language | Why it is omitted here, and what you would add |
+| -------- | ---------------------------------------------- |
+| C | C11 `<threads.h>` is optional and not universally shipped; use it or pthreads with a mutex and condition variable. |
+| C++ | Would obscure the tour; use `std::mutex` and `std::condition_variable`. |
+| C# | Would obscure the tour; use `lock` with `Monitor.Wait`/`Pulse`. |
+| Go | Its maps are not safe for concurrent writes; use a `sync.Mutex` with `sync.Cond` or channels. |
+| Java | The collections used are unsynchronised; use a `ReentrantLock` and `Condition`. |
+| JavaScript, TypeScript | One thread per isolate and objects are not shared between workers; a blocking release would be a `Promise`. |
+| Kotlin | Would obscure the tour; use `ReentrantLock`, or a coroutine `Mutex`. |
+| PHP | Requests usually share no memory; a shared queue needs an external store. |
+| Python | Use the real package, which has both. |
+| Ruby | The GVL does not make compound operations atomic; use `Monitor` and its condition variables. |
+| Rust | Mutating methods take `&mut self`, so the compiler already refuses unsynchronised sharing; use `Arc<Mutex<_>>` with a `Condvar`. |
+| Swift | Would obscure the tour; use an `actor` or `NSCondition`. |
+
 ## Running them
 
 | Language   | File | Command |
@@ -158,7 +180,7 @@ Run every command from the repository root.
 
 ## What the examples cover
 
-Every method of the package's public API:
+The core of the package's public API:
 
 - `admit(group_id, members)` - members enter as one group, in arrival order.
 - `mark_ready(member)` / `mark_group_ready(group_id)` - signal readiness;
@@ -180,8 +202,9 @@ Every method of the package's public API:
 - The errors that invalid operations report: empty groups, duplicate group ids
   or members, and unknown members or groups.
 
-They deliberately leave out the parts of the Python package that are about
-performance and concurrency rather than the discipline itself: the package
+They deliberately leave out the package's optional features (capacity, ttl,
+priority, quorum, close, hooks, metrics, snapshot and asyncio) and the parts
+that are about performance and concurrency rather than the discipline itself: the package
 indexes ready groups in an arrival-ordered heap, is thread-safe, and can block
 a consumer in `release(block=True)` until a group departs, while the examples
 just scan the waiting groups in arrival order and assume a single thread. See

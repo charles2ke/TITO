@@ -1,0 +1,62 @@
+name: Release
+
+# Publishing a GitHub release uploads it to PyPI through Trusted Publishing.
+# One-time setup on PyPI: add a publisher for project "tito-queue" with owner
+# "charles2ke", repository "TITO", workflow "release.yml", environment "pypi".
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check the tag matches the distribution and import versions
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          import tito
+
+          tag = os.environ["TAG"]
+          with open("pyproject.toml", "rb") as project:
+              distribution_version = tomllib.load(project)["project"]["version"]
+          import_version = tito.__version__
+          if tag != f"v{distribution_version}" or tag != f"v{import_version}":
+              raise SystemExit(
+                  f"release tag {tag!r} must match distribution version "
+                  f"{distribution_version!r} and tito.__version__ {import_version!r}"
+              )
+          PY
+      - name: Run tests
+        run: python -m unittest discover -s tests
+      - name: Build
+        run: |
+          python -m pip install build
+          python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@v1.14.3

@@ -35,6 +35,9 @@ admit       ┌───────────────┐   ┌───�
 - [Errors & debugging](#-errors--debugging)
 - [Why TITO?](#-why-tito)
 - [Ordering policies](#-ordering-policies)
+- [Optional features](#-optional-features)
+- [asyncio](#-asyncio)
+- [Invariants](#-invariants)
 - [API](#-api)
 - [Complexity](#-complexity)
 - [Immutability](#-immutability)
@@ -46,11 +49,21 @@ admit       ┌───────────────┐   ┌───�
 
 ## 📦 Install
 
-TITO is not published on PyPI. Install it straight from GitHub:
+The distribution is named **`tito-queue`** and the import is **`tito`**:
+
+```bash
+pip install tito-queue    # once the first release is on PyPI
+```
+
+Until that release is published, install straight from GitHub:
 
 ```bash
 pip install git+https://github.com/charles2ke/tito.git
 ```
+
+> ⚠️ **Name collision:** [`tito` on PyPI](https://pypi.org/project/tito/) is an
+> unrelated RPM release tool that also installs a `tito` import package. Do not
+> install it (`pip install tito`) in the same environment as `tito-queue`.
 
 …or from a checkout, which also gives you the tests and examples:
 
@@ -129,6 +142,147 @@ package to five small, realistic problems — run it with
 | `TitoQueue(strict_order=True)` *(default)* | Head-of-line FIFO. Only the oldest waiting group may depart, so groups always exit in arrival order. |
 | `TitoQueue(strict_order=False)` | Any fully ready group may depart, so a group that is still waiting does not block younger ready groups. |
 
+## 🧩 Optional features
+
+All are off by default and none ever splits a group. They are available in the
+Python package only, not in the [ports](examples/README.md) or the
+[playground](#-demo-website).
+
+### Bounded capacity and backpressure
+
+```python
+queue = TitoQueue(maxsize=100, max_members=1000)   # groups and/or members
+
+queue.admit("g", members)                          # reject: TitoError if full
+queue.admit("g", members, block=True)              # block until there is room
+queue.admit("g", members, block=True, timeout=5)   # ...or TitoError after 5 s
+```
+
+Blocked producers are admitted strictly in the order they started waiting, and
+while any is waiting a non-blocking `admit` is refused, so a large group is not
+starved by smaller ones. A group larger than `max_members` is refused at once.
+
+### Expiry
+
+```python
+queue = TitoQueue(on_expire=notify_party)          # or collect with expire()
+queue.admit("party-1", ["ann", "bob"], ttl=300)    # seconds
+```
+
+A group that is **not ready** `ttl` seconds after admission leaves whole: it
+goes to `on_expire`, or waits to be collected by `queue.expire()`, and
+`group.expired` is true. Strict-order successors then proceed and blocked
+callers wake. A ready group does not expire while it waits to be released, but
+does if a member steps out after the deadline. There are no timer threads:
+expiry happens on the next use of the queue, and on time while a caller is
+blocked. If nothing else touches an idle queue, call `expire()` from your own
+timer. Without `on_expire`, call `expire()` regularly, since uncollected groups
+are kept in memory and do not count towards `maxsize`.
+
+### Priority and aging
+
+```python
+queue = TitoQueue(aging_interval=60)
+queue.admit("vip", ["zed"], priority=1)            # higher departs sooner
+```
+
+Priority changes what "the head of the line" means; it does not relax the
+policy. Groups are ordered by priority, then arrival. In strict order only that
+head may depart, so **a newly admitted higher-priority group blocks ready
+lower-priority ones** until it departs. In relaxed order, priority picks among
+the ready groups. Within one priority, order is always arrival order. With
+`aging_interval`, one priority level equals that many seconds of waiting, so a
+group admitted `priority difference × aging_interval` seconds after another can
+no longer overtake it. `groups` and `clear()` still list in arrival order.
+
+### Quorum (k-of-n)
+
+```python
+queue.admit("shards", ["s1", "s2", "s3"], quorum=2)
+```
+
+**This is an explicit exception to "every member must be ready"**, chosen per
+group. Once `quorum` members are ready the *whole* group may depart, including
+those still waiting (see `group.waiting_members` on the result). The default is
+always the whole group.
+
+### Close and drain
+
+`close()` permanently stops admission: blocked and later `admit` calls raise
+`TitoError`. Every blocked consumer wakes, with a ready group if one can depart
+and otherwise `None` (`[]` from `release_all`), and blocking releases no longer
+sleep. `close(drain=True)` instead lets consumers keep waiting until the queue
+is empty; calling `close()` again ends the drain. Queued groups are not
+discarded: they can still be readied, released, cancelled or expired.
+
+```python
+while (group := queue.release(block=True)) is not None:   # Python 3.9+
+    handle(group)
+```
+
+### Observability
+
+`on_event(event, group)` is called for `admitted`, `ready`, `waiting`,
+`released`, `cancelled` and `expired`. `queue.metrics()` returns a dict with
+`admitted`, `released`, `cancelled`, `expired`, `rejected`, `groups`,
+`members`, `ready`, `wait_seconds_total`, `wait_seconds_max`,
+`oldest_wait_seconds`, `head_blocked_seconds` (how long the current strict head
+has held back a ready group) and `head_blocked_seconds_total`. Hooks run while
+the queue lock is held, so keep them quick and do not wait on other threads in
+them; their exceptions are logged to the `tito` logger and ignored.
+
+### Snapshot and restore
+
+```python
+queue.close()                                  # no more admissions or sleepers
+state = json.dumps(queue.snapshot())
+queue = TitoQueue.restore(json.loads(state))   # pass on_expire/on_event again
+```
+
+The snapshot keeps groups, readiness, priority, quorum, sequence numbers,
+limits, time waited and remaining ttl; downtime does not count against either
+timer. It does not keep blocked callers, hooks, metrics, the closed flag or
+uncollected expired groups. Stop consumers before snapshotting, or a group
+released afterwards will come back on restore. For a JSON round trip, ids and
+members must be strings or numbers.
+
+### Typing
+
+The package ships `py.typed`. `TitoQueue[str, int]` is a queue of `str` members
+with `int` group ids, so a type checker catches a swapped id and member.
+
+## ⚡ asyncio
+
+`AsyncTitoQueue` takes the same options and follows the same rules.
+`admit`, `release` and `release_all` are coroutines; everything else is an
+ordinary call.
+
+```python
+from tito import AsyncTitoQueue
+
+async def consume(queue: AsyncTitoQueue):
+    while (group := await queue.release(block=True)) is not None:
+        await handle(group)
+
+queue = AsyncTitoQueue(maxsize=100)
+await queue.admit("g", ["a"], block=True)
+```
+
+As with the threaded queue, `release()` without `block=True` does not wait.
+Cancelling a waiting `release` never consumes a group, and cancelling a waiting
+`admit` never admits one. Use one queue from one event loop.
+
+## 🛡️ Invariants
+
+These hold for both queues and are checked by randomised and concurrency
+stress tests ([`tests/test_invariants.py`](tests/test_invariants.py)):
+
+1. A queued group is never split: every member maps to it until all leave together.
+2. A group departs at most once: released, cancelled or expired.
+3. `release()` returns only a ready group: every member, unless it has a `quorum`.
+4. Strict order releases only the head of the line (priority, then arrival).
+5. Configured `maxsize` and `max_members` are never exceeded.
+
 ## 📚 API
 
 | Call | Purpose |
@@ -139,6 +293,9 @@ package to five small, realistic problems — run it with
 | `peek()` / `release()` / `release_all()` | Inspect or release departing groups. |
 | `release(block=True, timeout=None)` / `release_all(block=True, timeout=None)` | Sleep until a group can depart instead of polling; give up after `timeout` seconds and return `None` / `[]`. |
 | `cancel(group_id)` / `clear()` | Withdraw waiting groups without releasing them; a cancelled group still leaves as a whole. |
+| `close(drain=False)`, `closed` | Stop admission and wake blocked callers. |
+| `expire()` | Expire overdue groups and collect them. |
+| `metrics()`, `snapshot()`, `TitoQueue.restore(state)` | Observe, save and rebuild the queue. |
 | `get(group_id)`, `group_of(member)`, `groups`, `len(queue)`, `member in queue` | Inspection; `get` and `group_of` return `None` for groups that are not waiting. |
 
 Invalid operations (empty groups, duplicate group ids or members, unknown
@@ -152,13 +309,17 @@ A `Group` returned by `admit()`, `get()`, `release()` or `cancel()` is a plain o
 | `members`, `ready_members`, `waiting_members` | Membership in admission order. |
 | `is_ready`, `ready_count` | Whether the whole group may depart, and how far along it is. |
 | `sequence` | Arrival order assigned at admission. |
+| `priority`, `quorum`, `expired` | The group's optional settings, and whether its ttl ran out. |
 | `mark_ready(member)` | Mark one member ready; returns whether the group is now ready. |
 | `mark_waiting(member)` | Take one member's readiness back. |
 | `len(group)`, `iter(group)`, `member in group` | Inspection. |
 
 ## ⚡ Complexity
 
-For a group of `k` members, with `n` groups waiting and `m` total queued members:
+For a group of `k` members, with `n` groups waiting and `m` total queued members.
+Figures are for default options: with a `ttl`, or a non-zero priority in strict
+order, admission and removal also cost O(log n) heap work, and `metrics()` is O(1)
+apart from expiring overdue groups.
 
 | Operation | Strict order | Relaxed order |
 | --------- | ------------ | ------------- |
@@ -197,7 +358,8 @@ release order.
 
 ## 🧵 Thread safety
 
-`TitoQueue` and `Group` are thread-safe. Every public operation is atomic, so
+`TitoQueue` and `Group` are thread-safe (for coroutines, see
+[asyncio](#-asyncio)). Every public operation is atomic, so
 concurrent producers and consumers can share one queue without external
 locking:
 
@@ -241,9 +403,10 @@ briefly contend with its former queue.
 
 The same discipline written from scratch in thirteen popular languages lives in
 [`examples/`](examples/README.md) — C, C++, C#, Go, Java, JavaScript, Kotlin,
-PHP, Python, Ruby, Rust, Swift and TypeScript. Each one implements the whole
-API above, apart from thread safety and blocking release, and prints the same
-output.
+PHP, Python, Ruby, Rust, Swift and TypeScript. Each one implements the core
+API (admission, readiness, release, withdrawal and inspection) without thread
+safety, blocking release or the [optional features](#-optional-features), and
+prints the same output. [Why, per language](examples/README.md#why-the-ports-are-single-threaded).
 
 ## 🌐 Demo website
 
@@ -259,7 +422,8 @@ python -m http.server   # then open http://localhost:8000/
 ```
 
 The queue behind it, [`site/tito.js`](site/tito.js), is a JavaScript port that
-raises the package's error messages and prints its `repr()` output.
+raises the package's error messages and prints its `repr()` output. It covers
+the core API with default options.
 
 ## ✅ Requirements & tests
 
